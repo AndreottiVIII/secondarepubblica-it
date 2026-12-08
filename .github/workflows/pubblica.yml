@@ -1,0 +1,81 @@
+name: Pubblica il vecchio indirizzo
+
+# secondarepubblica.it resta acceso per chi ha il vecchio link, ma chiede a
+# Google di non metterlo in elenco (noindex su ogni pagina, niente mappa del
+# sito, canonico su se stesso). Il sito vero vive su secondarepubblica.net,
+# nel repository seconda-repubblica-tracker: qui si prende il suo codice e i
+# suoi dati gia' salvati e si costruisce la stessa cosa con NOINDEX acceso.
+# Nessun rimando verso il .net, di proposito.
+on:
+  schedule:
+    - cron: '30 7 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: pagine
+  cancel-in-progress: false
+
+jobs:
+  pubblica:
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.pubblicazione.outputs.page_url || steps.secondo.outputs.page_url }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          repository: AndreottiVIII/seconda-repubblica-tracker
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Ricostruisci la mappa dei partiti
+        run: python scripts/costruisci_mappa_partiti.py
+
+      - name: Genera il sito con noindex
+        env:
+          DOMINIO: secondarepubblica.it
+          NOINDEX: '1'
+        run: python scripts/genera_sito.py
+
+      # Se anche una sola pagina non ha il noindex, non si pubblica: un .it
+      # indicizzabile farebbe concorrenza al .net con le stesse pagine.
+      - name: Controlla noindex e pagine
+        run: |
+          SCHEDE=$(find pubblica/onorevole -name index.html | wc -l)
+          echo "Schede: $SCHEDE"
+          test "$SCHEDE" -ge 2500
+          TOT=$(find pubblica -name '*.html' | wc -l)
+          CON=$(grep -rl 'name="robots" content="noindex"' pubblica --include='*.html' | wc -l)
+          echo "Pagine HTML: $TOT, con noindex: $CON"
+          test "$TOT" -eq "$CON"
+          test ! -e pubblica/sitemap.xml
+          ! grep -rq 'secondarepubblica\.net' pubblica --include='*.html'
+          test -s pubblica/programma.js
+
+      - uses: actions/configure-pages@v5
+
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: pubblica
+
+      - name: Attesa prima della consegna
+        run: sleep 30
+
+      - id: pubblicazione
+        continue-on-error: true
+        uses: actions/deploy-pages@v4
+
+      - name: Attesa prima del secondo tentativo
+        if: steps.pubblicazione.outcome == 'failure'
+        run: sleep 60
+
+      - id: secondo
+        if: steps.pubblicazione.outcome == 'failure'
+        uses: actions/deploy-pages@v4
